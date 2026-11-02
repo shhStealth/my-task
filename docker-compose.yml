@@ -1,0 +1,21 @@
+# My Task - copy .env.example to .env, adjust it, then:  docker compose up -d --build
+services:
+  mytask:
+    build: .
+    image: mytask:local
+    container_name: mytask
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      # Defaults to localhost only: put HTTPS in front (e.g. `tailscale serve` or a reverse proxy).
+      - "${MYTASK_BIND:-127.0.0.1}:${MYTASK_PORT:-8095}:8080"
+    environment:
+      MYTASK_TZ: "${MYTASK_TZ:-UTC}"
+      MYTASK_SECURE_COOKIES: "${MYTASK_SECURE_COOKIES:-true}"
+      MYTASK_PUBLIC_URL: "${MYTASK_PUBLIC_URL:-}"
+      MYTASK_NTFY_SERVER: "${MYTASK_NTFY_SERVER:-https://ntfy.sh}"
+      MYTASK_EVIDENCE_RETENTION_DAYS: "${MYTASK_EVIDENCE_RETENTION_DAYS:-0}"
+      MYTASK_MAX_UPLOAD_MB: "${MYTASK_MAX_UPLOAD_MB:-1024}"
+      MYTASK_SESSION_DAYS: "${MYTASK_SESSION_DAYS:-30}"
+    volumes:
+      - ./data:/data
