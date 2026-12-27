@@ -125,6 +125,9 @@ class Occurrence(Base):
     note: Mapped[str] = mapped_column(Text, default="")
     reject_reason: Mapped[str] = mapped_column(Text, default="")
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Submitted for a day that had already passed: completed_on is that earlier day, and the points
+    # don't count until the assigner approves.
+    late: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
     task: Mapped[Task] = relationship(back_populates="occurrences")
     evidence: Mapped[list["Evidence"]] = relationship(back_populates="occurrence", cascade="all, delete-orphan")
@@ -140,6 +143,7 @@ class Evidence(Base):
     wrapped_key: Mapped[bytes] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: clock.now())
     occurrence: Mapped[Occurrence] = relationship(back_populates="evidence")
+    uploader: Mapped[User] = relationship()
 
 
 class LedgerEntry(Base):

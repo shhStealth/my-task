@@ -65,9 +65,20 @@ def completions_on(db: Session, task: Task, day: date) -> int:
         Occurrence.completed_on == day)) or 0
 
 
-def remaining_today(db: Session, task: Task, today: date) -> int:
-    """How many more times an "anytime" task can be completed today."""
-    return max(0, (task.max_per_day or 1) - completions_on(db, task, today))
+def remaining_on(db: Session, task: Task, day: date) -> int:
+    """How many more times an "anytime" task can be completed on `day`."""
+    return max(0, (task.max_per_day or 1) - completions_on(db, task, day))
+
+
+def is_open(db: Session, o: Occurrence, day: date, today: date) -> bool:
+    """Can `o` be completed for `day`? `day` is today, or an earlier day that is being caught up on."""
+    t = o.task
+    if not t.active or day > today:
+        return False
+    if t.recurrence == "anytime":
+        return o.status == "pending" and day >= t.start_date and remaining_on(db, t, day) > 0
+    statuses = ("pending", "rejected") if day == today else ("pending", "rejected", "missed")
+    return o.status in statuses and o.window_start <= day <= o.window_end
 
 
 def ensure_occurrences(db: Session, task: Task, today: date) -> None:

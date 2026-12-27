@@ -117,9 +117,32 @@ dialog { border: 0; border-radius: 16px; padding: 0; background: var(--surface);
 dialog::backdrop { background: rgba(10, 12, 20, .55); }
 dialog .dlg-head { padding: 1rem 1.2rem .25rem; display: flex; justify-content: space-between; align-items: center; }
 dialog .dlg-body { padding: .5rem 1.2rem 1.2rem; overflow-y: auto; max-height: calc(90vh - 60px); }
-dialog.viewer { width: auto; max-width: 96vw; background: #000; }
-dialog.viewer img, dialog.viewer video { max-width: 96vw; max-height: 86vh; display: block; }
-dialog.viewer .dlg-head { background: #000; color: #fff; }
+/* full-screen evidence viewer */
+dialog.viewer { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none;
+  margin: 0; border-radius: 0; background: #000; color: #fff; overflow: hidden; }
+.viewer-stage { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+.viewer-stage img, .viewer-stage video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.viewer-head { position: absolute; top: 0; left: 0; right: 0; display: flex; justify-content: space-between; align-items: flex-start;
+  gap: 1rem; padding: calc(.75rem + env(safe-area-inset-top)) 1rem 1.5rem; pointer-events: none;
+  background: linear-gradient(rgba(0,0,0,.65), transparent); }
+.viewer-title { min-width: 0; overflow-wrap: anywhere; text-shadow: 0 1px 3px #000; }
+.viewer-close, .viewer-step { pointer-events: auto; flex: none; background: rgba(0,0,0,.5); color: #fff; border: 0; border-radius: 99px;
+  width: 44px; height: 44px; padding: 0; justify-content: center; font-size: 1.1rem; }
+.viewer-step { position: absolute; top: calc(50% - 22px); font-size: 1.8rem; }
+.viewer-step.prev { left: .5rem; }
+.viewer-step.next { right: .5rem; }
+.viewer-close:hover, .viewer-step:hover { background: rgba(70,70,70,.8); }
+
+.gallery { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+.tile { display: block; border: 0; background: none; padding: 0; text-align: left; font-weight: 400; min-width: 0; }
+.tile:hover { background: none; }
+.tile .thumb { width: 100%; height: auto; aspect-ratio: 1; }
+.tile-title { font-weight: 600; margin-top: .3rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+[hidden] { display: none !important; }
+.page-head { margin-bottom: 1rem; }
+.page-head h1 { margin: 0; }
+.daybar input { width: auto; }
 
 .auth { max-width: 380px; margin: 10vh auto; padding: 0 1rem; }
 .auth .brand { justify-content: center; font-size: 1.5rem; padding-bottom: 1.5rem; }

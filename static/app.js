@@ -77,8 +77,8 @@ function formData(form) {
   return out;
 }
 
-function modal(title, body, { viewer = false } = {}) {
-  const dlg = h("dialog", { class: viewer ? "viewer" : "" },
+function modal(title, body) {
+  const dlg = h("dialog", {},
     h("div", { class: "dlg-head" }, h("h3", {}, title),
       h("button", { class: "ghost", "aria-label": "Close", onclick: () => dlg.close() }, "✕")),
     h("div", { class: "dlg-body" }, body));
@@ -104,6 +104,7 @@ function confirmDlg(message, okLabel = "Confirm", danger = true) {
 
 const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const fmtDate = (iso) => iso ? new Date(iso + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) : "";
+const addDays = (iso, n) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const fmtDateTime = (iso) => iso ? new Date(iso.endsWith("Z") || iso.includes("+") ? iso : iso + "Z").toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
 const PROOF = { checkbox: "☑ Checkbox", photo: "📷 Photo", video: "🎥 Video", media: "📷/🎥 Photo or video" };
 const PERIOD = { day: "day", week: "week", month: "month" };
@@ -121,12 +122,13 @@ function recurrenceText(t) {
     case "anytime": return `Anytime (up to ${t.max_per_day}× a day)`;
   }
 }
-function dueText(o, today) {
+function dueText(o, today, day) {
   if (o.task.recurrence === "anytime") {
     const n = o.task.max_per_day;
-    return n > 1 ? `Anytime · ${o.remaining_today} of ${n} left today` : "Anytime";
+    return n > 1 ? `Anytime · ${o.remaining_today} of ${n} left ${day ? "that day" : "today"}` : "Anytime";
   }
   if (!o.window_end) return "No due date";
+  if (o.window_end < today) return "Was due " + fmtDate(o.window_end);
   if (o.window_end === today) return "Due today";
   return "Due by " + fmtDate(o.window_end);
 }
@@ -186,6 +188,13 @@ function lockedBanner() {
 
 // ------------------------------------------------------------------ evidence
 
+function thumbMedia(e) {
+  const src = `/api/evidence/${e.id}`;
+  const isVideo = e.mime.startsWith("video/");
+  return { isVideo, media: isVideo ? h("video", { src: src + "#t=0.1", preload: "metadata", muted: true, playsinline: true })
+    : h("img", { src, alt: "Evidence", loading: "lazy" }) };
+}
+
 function evidenceThumbs(o, { canDelete = false, onChange } = {}) {
   if (!o.evidence.length) return null;
   if (state.me.vault_locked) {
@@ -193,11 +202,10 @@ function evidenceThumbs(o, { canDelete = false, onChange } = {}) {
       class: "thumb locked", title: "Locked", onclick: async () => { if (await unlockDialog()) route(); },
     }, "🔒")));
   }
-  return h("div", { class: "thumbs" }, o.evidence.map((e) => {
+  return h("div", { class: "thumbs" }, o.evidence.map((e, i) => {
     const src = `/api/evidence/${e.id}`;
-    const isVideo = e.mime.startsWith("video/");
-    const media = isVideo ? h("video", { src: src + "#t=0.1", preload: "metadata", muted: true, playsinline: true }) : h("img", { src, alt: "Evidence", loading: "lazy" });
-    return h("div", { class: "thumb", onclick: () => viewEvidence(e) }, media, isVideo && h("span", { class: "play" }, "▶"),
+    const { media, isVideo } = thumbMedia(e);
+    return h("div", { class: "thumb", onclick: () => viewEvidence(o.evidence, i) }, media, isVideo && h("span", { class: "play" }, "▶"),
       canDelete && h("button", {
         class: "x", title: "Delete", onclick: act(async (ev) => {
           ev.stopPropagation();
@@ -208,24 +216,46 @@ function evidenceThumbs(o, { canDelete = false, onChange } = {}) {
   }));
 }
 
-function viewEvidence(e) {
-  const src = `/api/evidence/${e.id}`;
-  modal(fmtDateTime(e.created_at), e.mime.startsWith("video/")
-    ? h("video", { src, controls: true, autoplay: true, playsinline: true })
-    : h("img", { src, alt: "Evidence" }), { viewer: true });
+/** Full-screen viewer. Arrow buttons / arrow keys step through `items`. */
+function viewEvidence(items, index = 0) {
+  const title = h("div", { class: "viewer-title" });
+  const stage = h("div", { class: "viewer-stage", onclick: (e) => { if (e.target === stage) dlg.close(); } });
+  const step = (n) => { if (items[index + n]) { index += n; show(); } };
+  const prev = h("button", { class: "viewer-step prev", "aria-label": "Previous", onclick: () => step(-1) }, "‹");
+  const next = h("button", { class: "viewer-step next", "aria-label": "Next", onclick: () => step(1) }, "›");
+  const show = () => {
+    const e = items[index], src = `/api/evidence/${e.id}`;
+    fill(title, e.task_title && h("b", {}, e.task_title), h("div", { class: "small" },
+      [e.uploader?.display_name, fmtDateTime(e.created_at), items.length > 1 && `${index + 1} / ${items.length}`].filter(Boolean).join(" · ")));
+    fill(stage, e.mime.startsWith("video/") ? h("video", { src, controls: true, autoplay: true, playsinline: true }) : h("img", { src, alt: "Evidence" }));
+    prev.hidden = index === 0;
+    next.hidden = index === items.length - 1;
+  };
+  const dlg = h("dialog", { class: "viewer", "aria-label": "Evidence" }, stage,
+    h("div", { class: "viewer-head" }, title, h("button", { class: "viewer-close", "aria-label": "Close", onclick: () => dlg.close() }, "✕")),
+    prev, next);
+  dlg.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "VIDEO") return; // the player uses the arrow keys to seek
+    if (e.key === "ArrowLeft") step(-1);
+    if (e.key === "ArrowRight") step(1);
+  });
+  dlg.addEventListener("close", () => dlg.remove());
+  show();
+  document.body.appendChild(dlg);
+  dlg.showModal();
 }
 
-function uploadFile(occId, file, onProgress) {
+function uploadFile(occId, file, onProgress, day) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", `/api/occurrences/${occId}/evidence`);
+    xhr.open("PUT", `/api/occurrences/${occId}/evidence` + (day ? `?day=${day}` : ""));
     xhr.setRequestHeader("X-MyTask", "1");
     xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     xhr.onload = async () => {
       let d = null; try { d = JSON.parse(xhr.responseText); } catch { /* empty */ }
       if (xhr.status === 423 && d?.detail === "vault_locked") {
-        if (await unlockDialog()) uploadFile(occId, file, onProgress).then(resolve, reject);
+        if (await unlockDialog()) uploadFile(occId, file, onProgress, day).then(resolve, reject);
         else reject(new Error("Photos & videos are locked"));
         return;
       }
@@ -238,21 +268,24 @@ function uploadFile(occId, file, onProgress) {
 
 // ------------------------------------------------------------------ occurrence card
 
-function occurrenceCard(o, today, { onChange, mode = "assignee" }) {
+function occurrenceCard(o, today, { onChange, mode = "assignee", day }) {
   const t = o.task;
+  const awaiting = o.late && !o.approved && o.status === "completed";
   const card = h("div", { class: `card kind-${t.kind}` + (o.status === "rejected" ? " rejected" : "") });
   const head = h("div", { class: "row between" },
     h("div", {}, h("h3", {}, t.title),
       h("div", { class: "small muted" },
         mode === "assignee" ? `From ${t.assigner.display_name}` : `${t.assignee.display_name}`,
-        " · ", o.open ? dueText(o, today) : o.completed_at ? fmtDateTime(o.completed_at) : `${fmtDate(o.window_start)}${o.window_end && o.window_end !== o.window_start ? " – " + fmtDate(o.window_end) : ""}`)),
+        " · ", o.open ? dueText(o, today, day) : o.completed_at ? fmtDateTime(o.completed_at) : `${fmtDate(o.window_start)}${o.window_end && o.window_end !== o.window_start ? " – " + fmtDate(o.window_end) : ""}`)),
     h("div", { class: "row" },
       t.kind === "special" && h("span", { class: "pill warn" }, "Special"),
       t.kind === "reward" && h("span", { class: "pill ok" }, "Reward task"),
       t.proof !== "checkbox" && h("span", { class: "pill" }, PROOF[t.proof]),
       mode === "assignee" && o.open ? pts(t.points) : (o.status !== "pending" && statusPill(o.status)),
+      o.late && h("span", { class: "pill" }, `Late, for ${fmtDate(o.completed_on)}`),
+      awaiting && h("span", { class: "pill warn" }, "Awaiting approval"),
       o.approved && h("span", { class: "pill ok" }, "✓ Approved"),
-      o.points_awarded > 0 && !o.open && pts(o.points_awarded)));
+      o.points_awarded > 0 && !o.open && (awaiting ? h("span", { class: "pill" }, `+${o.points_awarded} if approved`) : pts(o.points_awarded))));
   card.append(head);
   if (t.description) card.append(h("p", { class: "small" }, t.description));
   if (o.status === "rejected" && o.reject_reason) card.append(h("div", { class: "notice" }, "Rejected: ", o.reject_reason));
@@ -270,7 +303,7 @@ function occurrenceCard(o, today, { onChange, mode = "assignee" }) {
       input.addEventListener("change", async () => {
         for (const file of input.files) {
           const prog = h("div", {}); bar.replaceChildren(h("div", { class: "small muted" }, `Encrypting & uploading ${file.name}…`), h("div", { class: "upload-bar" }, prog));
-          try { await uploadFile(o.id, file, (f) => { prog.style.width = `${Math.round(f * 100)}%`; }); }
+          try { await uploadFile(o.id, file, (f) => { prog.style.width = `${Math.round(f * 100)}%`; }, day); }
           catch (e) { fail(e); }
         }
         bar.replaceChildren(); onChange();
@@ -282,10 +315,10 @@ function occurrenceCard(o, today, { onChange, mode = "assignee" }) {
     actions.append(h("button", {
       class: "primary", disabled: !hasProof, title: hasProof ? "" : "Upload evidence first",
       onclick: act(async () => {
-        await POST(`/api/occurrences/${o.id}/complete`, { note: note.value });
-        toast(t.points && t.kind === "normal" ? `Nice! +${t.points} points` : "Marked complete"); onChange();
+        await POST(`/api/occurrences/${o.id}/complete`, { note: note.value, day: day || null });
+        toast(day ? `Sent to ${t.assigner.display_name} for approval` : t.points && t.kind === "normal" ? `Nice! +${t.points} points` : "Marked complete"); onChange();
       }),
-    }, "✓ Mark complete"));
+    }, day ? "✓ Complete for this day" : "✓ Mark complete"));
     card.append(h("div", { class: "stack" }, note, actions));
   }
   if (o.can_reject || o.can_approve) {
@@ -295,7 +328,7 @@ function occurrenceCard(o, today, { onChange, mode = "assignee" }) {
       class: "sm danger", onclick: () => {
         const reason = h("textarea", { placeholder: "Why? (shown to " + t.assignee.display_name + ")" });
         const dlg = modal("Reject completion", [
-          h("p", { class: "small muted" }, "Points will be removed. If the task window is still open they can redo it."),
+          h("p", { class: "small muted" }, awaiting ? "No points will be given. They can redo it and send it again." : "Points will be removed. They can redo it and send it again."),
           h("div", { class: "field" }, reason),
           h("button", { class: "primary", onclick: act(async () => { await POST(`/api/occurrences/${o.id}/reject`, { reason: reason.value }); dlg.close(); toast("Rejected"); onChange(); }) }, "Reject"),
         ]);
@@ -323,12 +356,37 @@ function progressBlock(p) {
 }
 function applyBars(root) { root.querySelectorAll("[data-w]").forEach((el) => { el.style.width = el.dataset.w + "%"; }); }
 
+/** ‹ date › bar for moving between today and earlier days. */
+function dayBar(main, day, today) {
+  const go = (d) => (d < today ? viewDay(main, d) : viewToday(main)).catch(fail);
+  const input = h("input", { type: "date", "aria-label": "Day", max: today, value: day, onchange: () => { if (input.value) go(input.value); } });
+  return h("div", { class: "row nowrap daybar" },
+    h("button", { "aria-label": "Previous day", onclick: () => go(addDays(day, -1)) }, "‹"), input,
+    h("button", { "aria-label": "Next day", disabled: day >= today, onclick: () => go(addDays(day, 1)) }, "›"));
+}
+
+async function viewDay(main, day) {
+  const data = await GET(`/api/day/${day}`);
+  const opts = { day, onChange: () => viewDay(main, day).catch(fail) };
+  fill(main,
+    h("div", { class: "row between page-head" }, h("h1", {}, fmtDate(day)), dayBar(main, day, data.today)),
+    lockedBanner(),
+    h("p", { class: "small muted" }, "Catching up on an earlier day. What you complete here is sent for approval, and the points count towards that day's period once it's approved. ",
+      h("a", { href: "#/today", onclick: (e) => { e.preventDefault(); viewToday(main).catch(fail); } }, "Back to today")),
+    h("h2", {}, `Not done (${data.open.length})`),
+    data.open.length ? data.open.map((o) => occurrenceCard(o, data.today, opts)) : h("div", { class: "empty" }, "Nothing left to do for this day."),
+    data.done.length ? [h("h2", {}, "Done for this day"), data.done.map((o) => occurrenceCard(o, data.today, opts))] : null,
+  );
+}
+
 async function viewToday(main) {
   const [data, ps] = await Promise.all([GET("/api/today"), loadPartnerships()]);
   const pending = ps.filter((p) => p.awaiting_me);
   fill(main, 
-    h("h1", {}, "Today"),
+    h("div", { class: "row between page-head" }, h("h1", {}, "Today"), dayBar(main, data.today, data.today)),
     lockedBanner(),
+    data.sent_back.map((s) => h("div", { class: "notice row between" }, h("span", {}, `“${s.title}” (${fmtDate(s.day)}) was sent back.`),
+      h("button", { class: "sm", onclick: () => viewDay(main, s.day).catch(fail) }, "Redo it"))),
     pending.map((p) => h("div", { class: "notice info" }, `${other(p).display_name} sent you a connection request. `, h("a", { href: "#/people" }, "Review →"))),
     ps.filter((p) => p.role === "member" && p.status === "active").map(progressBlock),
     h("h2", {}, `To do (${data.open.length})`),
@@ -342,18 +400,53 @@ async function viewToday(main) {
 async function viewReview(main) {
   const [data, ps] = await Promise.all([GET("/api/review"), loadPartnerships()]);
   const today = data.today;
+  const isLate = (o) => o.late && o.can_approve;
+  const late = data.recent.filter(isLate), recent = data.recent.filter((o) => !isLate(o));
   fill(main, 
     h("h1", {}, "Review"),
     lockedBanner(),
     ps.filter((p) => p.role === "owner" && p.status === "active").map(progressBlock),
+    late.length ? [h("h2", {}, `Late, waiting for your approval (${late.length})`),
+      h("p", { class: "small muted" }, "Completed for an earlier day. The points only count if you approve."),
+      late.map((o) => occurrenceCard(o, today, { mode: "assigner", onChange: () => viewReview(main) }))] : null,
     h("h2", {}, "Recent results"),
-    data.recent.length ? data.recent.map((o) => occurrenceCard(o, today, { mode: "assigner", onChange: () => viewReview(main) }))
+    recent.length ? recent.map((o) => occurrenceCard(o, today, { mode: "assigner", onChange: () => viewReview(main) }))
       : h("div", { class: "empty" }, "No completed tasks yet."),
     h("h2", {}, `Still open (${data.waiting.length})`),
     data.waiting.length ? data.waiting.map((o) => occurrenceCard(o, today, { mode: "assigner", onChange: () => viewReview(main) }))
       : h("div", { class: "empty" }, "Nothing outstanding."),
   );
   applyBars(main);
+}
+
+async function viewGallery(main) {
+  const items = [];
+  const grid = h("div", {});
+  const moreBtn = h("button", { onclick: act(() => load()) }, "Load more");
+  let month = null, tiles = null;
+  const load = async () => {
+    const last = items[items.length - 1];
+    const data = await GET("/api/gallery" + (last ? `?before=${last.id}` : ""));
+    for (const e of data.items) {
+      const i = items.push(e) - 1;
+      const label = new Date(e.created_at.endsWith("Z") || e.created_at.includes("+") ? e.created_at : e.created_at + "Z").toLocaleDateString(undefined, { month: "long", year: "numeric" });
+      if (label !== month) { month = label; tiles = h("div", { class: "gallery" }); grid.append(h("h2", {}, label), tiles); }
+      const { media, isVideo } = thumbMedia(e);
+      tiles.append(h("button", { class: "tile", onclick: () => viewEvidence(items, i) },
+        h("div", { class: "thumb" }, media, isVideo && h("span", { class: "play" }, "▶")),
+        h("div", { class: "tile-title" }, e.task_title),
+        h("div", { class: "small muted" }, `${e.uploader.display_name} · ${fmtDateTime(e.created_at)}`)));
+    }
+    moreBtn.hidden = !data.more;
+  };
+  if (state.me.vault_locked) {
+    fill(main, h("h1", {}, "Gallery"), lockedBanner());
+    return;
+  }
+  await load();
+  fill(main, h("h1", {}, "Gallery"),
+    items.length ? [h("p", { class: "small muted" }, "Every photo and video from tasks you assigned or were assigned, newest first."), grid, moreBtn]
+      : h("div", { class: "empty" }, "No photos or videos yet."));
 }
 
 function taskForm({ partnerships, task, fixedOnce = false, onSubmit, submitLabel = "Save" }) {
@@ -822,6 +915,7 @@ async function inviteScreen(token) {
 const ROUTES = {
   today: { label: "Today", ico: "☀️", view: viewToday },
   review: { label: "Review", ico: "🔍", view: viewReview },
+  gallery: { label: "Gallery", ico: "🖼️", view: viewGallery },
   tasks: { label: "Tasks", ico: "📋", view: viewTasks },
   rewards: { label: "Points", ico: "⭐", view: viewRewards },
   people: { label: "People", ico: "👥", view: viewPeople },

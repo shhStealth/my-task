@@ -3,11 +3,11 @@
 At the end of each target period (day/week/month) the member's earned points are compared to the
 target. A shortfall is credited to the owner's balance (spendable on special tasks); a surplus is
 credited to the member's balance (spendable on rewards). Settlements are recorded so late changes
-(e.g. the owner rejecting evidence after the period closed) can be re-settled with a correction.
+(e.g. the owner rejecting evidence, or approving a late completion, after the period closed) can be re-settled with a correction.
 """
 from datetime import date
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from . import clock
@@ -25,6 +25,7 @@ def earned(db: Session, p: Partnership, start: date, end: date) -> int:
             Occurrence.status == "completed",
             Occurrence.completed_on >= start,
             Occurrence.completed_on <= end,
+            or_(Occurrence.late.is_(False), Occurrence.approved_at.is_not(None)),
         )
     )
     return int(db.scalar(q) or 0)
@@ -75,6 +76,14 @@ def settle(db: Session, p: Partnership, today: date) -> None:
         add_ledger(db, p, "owner", od, f"Target missed {_fmt(start, fe)} ({e}/{target})")
         start = fe.fromordinal(fe.toordinal() + 1)
     p.settled_through = start
+
+
+def counts_towards_points(db: Session, p: Partnership, day: date) -> bool:
+    """False for days before the connection started, which belong to no period."""
+    if p.settled_through is None:
+        return False
+    return day >= p.settled_through or db.scalar(select(Settlement.id).where(
+        Settlement.partnership_id == p.id, Settlement.period_start <= day, Settlement.period_end >= day)) is not None
 
 
 def resettle_day(db: Session, p: Partnership, day: date | None) -> None:

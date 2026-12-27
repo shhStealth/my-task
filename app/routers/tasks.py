@@ -7,8 +7,8 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import or_, select
-from sqlalchemy.orm import Session, object_session
+from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import Session
 
 from .. import clock
 from ..config import get_settings
@@ -17,9 +17,9 @@ from ..crypto import (CryptoError, decrypt_range, encrypt_stream, delete_file, s
 from ..deps import current_user, get_db, get_partnership
 from ..models import Evidence, Occurrence, Partnership, Task, User
 from ..notify import notify
-from ..points import resettle_day, sync_partnership
-from ..schedule import FAR_FUTURE, ensure_occurrences, remaining_today
-from ..serialize import occurrence_out, task_out
+from ..points import counts_towards_points, resettle_day, sync_partnership
+from ..schedule import FAR_FUTURE, ensure_occurrences, is_open, remaining_on
+from ..serialize import gallery_item_out, occurrence_out, task_out
 from ..storage import delete_evidence, evidence_path
 
 router = APIRouter(prefix="/api")
@@ -165,6 +165,10 @@ def task_history(tid: int, user: User = Depends(current_user), db: Session = Dep
 
 # ---------------------------------------------------------------- occurrences
 
+# Late completions stay visible to both sides, however old the day, until the assigner has decided.
+AWAITING_APPROVAL = and_(Occurrence.status == "completed", Occurrence.late.is_(True), Occurrence.approved_at.is_(None))
+
+
 def _query_occurrences(db: Session, *conds):
     return db.scalars(select(Occurrence).join(Task).where(*conds)).all()
 
@@ -180,11 +184,41 @@ def today_view(user: User = Depends(current_user), db: Session = Depends(get_db)
     open_.sort(key=lambda o: (o.window_end, o.task.title.lower()))
     done = _query_occurrences(db, Task.assignee_id == user.id,
                               Occurrence.status.in_(["completed", "auto_completed"]),
-                              Occurrence.completed_on >= today - timedelta(days=6))
+                              or_(Occurrence.completed_on >= today - timedelta(days=6), AWAITING_APPROVAL))
     done.sort(key=lambda o: o.completed_at, reverse=True)
+    # Rejected after the window closed: not open today, but can be redone for the day it was due.
+    sent_back = _query_occurrences(db, Task.assignee_id == user.id, Task.active.is_(True),
+                                   Task.recurrence != "anytime", Occurrence.status == "rejected",
+                                   Occurrence.window_end < today,
+                                   Occurrence.window_end >= today - timedelta(days=14))
+    sent_back.sort(key=lambda o: o.window_end)
     open_out = [x for x in (occurrence_out(o, user, today) for o in open_) if x["open"]]
     return {"today": today.isoformat(), "open": open_out,
-            "done": [occurrence_out(o, user, today) for o in done]}
+            "done": [occurrence_out(o, user, today) for o in done],
+            "sent_back": [{"id": o.id, "title": o.task.title, "day": o.window_end.isoformat()} for o in sent_back
+                          if counts_towards_points(db, o.task.partnership, o.window_end)]}
+
+
+@router.get("/day/{day}")
+def day_view(day: date, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """An earlier day: what I can still complete for it, and what I completed on it."""
+    _sync(db, user)
+    today = clock.today()
+    if day >= today:
+        raise HTTPException(400, "Pick a day in the past")
+    candidates = _query_occurrences(
+        db, Task.assignee_id == user.id, Task.active.is_(True),
+        Occurrence.status.in_(["pending", "rejected", "missed"]),
+        or_(Task.recurrence == "anytime", and_(Occurrence.window_start <= day, Occurrence.window_end >= day)))
+    open_ = [o for o in candidates
+             if is_open(db, o, day, today) and counts_towards_points(db, o.task.partnership, day)]
+    open_.sort(key=lambda o: (o.window_end, o.task.title.lower()))
+    done = _query_occurrences(db, Task.assignee_id == user.id,
+                              Occurrence.status.in_(["completed", "auto_completed"]), Occurrence.completed_on == day)
+    done.sort(key=lambda o: o.completed_at, reverse=True)
+    return {"today": today.isoformat(), "day": day.isoformat(),
+            "open": [occurrence_out(o, user, today, day) for o in open_],
+            "done": [occurrence_out(o, user, today, day) for o in done]}
 
 
 @router.get("/review")
@@ -198,7 +232,7 @@ def review_view(days: int = 14, user: User = Depends(current_user), db: Session 
                                  Occurrence.window_start <= today, Occurrence.window_end >= today)
     waiting.sort(key=lambda o: o.window_end)
     recent = _query_occurrences(db, Task.assigner_id == user.id,
-                                or_(Occurrence.completed_on >= since,
+                                or_(Occurrence.completed_on >= since, AWAITING_APPROVAL,
                                     (Occurrence.status.in_(["missed", "rejected"])) & (Occurrence.window_end >= since)
                                     & (Occurrence.window_end < today)))
     recent.sort(key=lambda o: (o.completed_on or o.window_end), reverse=True)
@@ -207,18 +241,20 @@ def review_view(days: int = 14, user: User = Depends(current_user), db: Session 
             "recent": [occurrence_out(o, user, today) for o in recent]}
 
 
-def _assert_open_for_assignee(o: Occurrence, user: User) -> None:
-    today = clock.today()
-    if o.task.assignee_id != user.id:
+def _assert_open_for_assignee(db: Session, o: Occurrence, user: User, day: date) -> None:
+    today, t = clock.today(), o.task
+    if t.assignee_id != user.id:
         raise HTTPException(403, "This task is not assigned to you")
-    if not o.task.active or o.status not in ("pending", "rejected") or not (o.window_start <= today <= o.window_end):
+    if day > today:
+        raise HTTPException(400, "That day hasn't happened yet")
+    if t.recurrence == "anytime" and t.active and o.status == "pending" and remaining_on(db, t, day) <= 0:
+        times = f"{t.max_per_day or 1} time{'s' if (t.max_per_day or 1) != 1 else ''}"
+        raise HTTPException(400, f"Already done {times} today - try again tomorrow" if day == today
+                            else f"Already done {times} that day")
+    if not is_open(db, o, day, today):
         raise HTTPException(400, "This task is not open for completion")
-    if o.task.recurrence == "anytime":
-        if o.status != "pending":
-            raise HTTPException(400, "This task is not open for completion")
-        if remaining_today(object_session(o), o.task, today) <= 0:
-            n = o.task.max_per_day or 1
-            raise HTTPException(400, f"Already done {n} time{'s' if n != 1 else ''} today - try again tomorrow")
+    if day < today and not counts_towards_points(db, t.partnership, day):
+        raise HTTPException(400, "That day is before this connection started")
 
 
 def _evidence_matches(proof: str, mime: str) -> bool:
@@ -228,25 +264,29 @@ def _evidence_matches(proof: str, mime: str) -> bool:
 
 class CompleteIn(BaseModel):
     note: str = Field(default="", max_length=2000)
+    day: date | None = None  # an earlier day to complete it for (needs approval); default today
 
 
 @router.post("/occurrences/{oid}/complete")
 def complete(oid: int, body: CompleteIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     o = _occurrence(db, oid, user)
-    _assert_open_for_assignee(o, user)
+    today = clock.today()
+    day = body.day or today
+    _assert_open_for_assignee(db, o, user, day)
     t = o.task
     if t.proof != "checkbox" and not any(_evidence_matches(t.proof, e.mime) for e in o.evidence):
         need = {"photo": "a photo", "video": "a video", "media": "a photo or video"}[t.proof]
         raise HTTPException(400, f"Upload {need} as evidence before completing this task")
     p = t.partnership
-    o.status, o.completed_at, o.completed_on = "completed", clock.now(), clock.today()
+    o.status, o.completed_at, o.completed_on = "completed", clock.now(), day
+    o.late = day < today
     o.points_awarded = t.points if (t.kind == "normal" and t.assignee_id == p.member_id) else 0
     o.note, o.reject_reason, o.approved_at = body.note.strip(), "", None
     if t.recurrence == "anytime":
         db.flush()
-        ensure_occurrences(db, t, clock.today())  # fresh instance for the next completion
+        ensure_occurrences(db, t, today)  # fresh instance for the next completion
     db.commit()
-    notify(t.assigner, f"{user.display_name} completed a task")
+    notify(t.assigner, f"{user.display_name} completed a task" + (" late and needs your approval" if o.late else ""))
     return occurrence_out(o, user)
 
 
@@ -266,6 +306,7 @@ def reject(oid: int, body: RejectIn, user: User = Depends(current_user), db: Ses
     day = o.completed_on
     o.status, o.points_awarded, o.reject_reason = "rejected", 0, body.reason.strip()
     o.completed_at = o.completed_on = None
+    o.late = False
     resettle_day(db, o.task.partnership, day)
     db.commit()
     notify(o.task.assignee, f"{user.display_name} sent a task back for another try")
@@ -274,14 +315,17 @@ def reject(oid: int, body: RejectIn, user: User = Depends(current_user), db: Ses
 
 @router.post("/occurrences/{oid}/approve")
 def approve(oid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """Acknowledge a completion. Points were already awarded on completion; this just confirms it
-    (and makes it final - an approved completion can no longer be rejected)."""
+    """Confirm a completion and make it final (it can no longer be rejected). Points for an on-time
+    completion already counted. Points for a late one start counting now, for the period of the day it
+    was done; if that period is already settled, both balances are corrected."""
     o = _occurrence(db, oid, user)
     if o.task.assigner_id != user.id:
         raise HTTPException(403, "Only the assigner can approve a completion")
     if o.status != "completed" or o.approved_at:
         raise HTTPException(400, "Only completed, unreviewed tasks can be approved")
     o.approved_at = clock.now()
+    if o.late:
+        resettle_day(db, o.task.partnership, o.completed_on)
     db.commit()
     notify(o.task.assignee, f"{user.display_name} approved a task")
     return occurrence_out(o, user)
@@ -290,12 +334,12 @@ def approve(oid: int, user: User = Depends(current_user), db: Session = Depends(
 # ---------------------------------------------------------------- evidence
 
 @router.put("/occurrences/{oid}/evidence")
-async def upload_evidence(oid: int, request: Request, user: User = Depends(current_user),
+async def upload_evidence(oid: int, request: Request, day: date | None = None, user: User = Depends(current_user),
                           db: Session = Depends(get_db)):
     """Raw request body = the file. It is encrypted as it streams in; plaintext never hits disk."""
     master = request.app.state.vault.key()  # 423 if locked, before accepting any bytes
     o = _occurrence(db, oid, user)
-    _assert_open_for_assignee(o, user)
+    _assert_open_for_assignee(db, o, user, day or clock.today())
     if o.task.proof == "checkbox":
         raise HTTPException(400, "This task does not take evidence")
     if len(o.evidence) >= MAX_EVIDENCE_PER_OCCURRENCE:
@@ -328,6 +372,23 @@ async def upload_evidence(oid: int, request: Request, user: User = Depends(curre
     db.add(e)
     db.commit()
     return {"id": e.id, "mime": e.mime, "size": e.size}
+
+
+@router.get("/gallery")
+def gallery(before: str | None = None, limit: int = 40, user: User = Depends(current_user),
+            db: Session = Depends(get_db)):
+    """All evidence on tasks I assigned or was assigned, newest first. `before` = last id already loaded."""
+    limit = max(1, min(limit, 100))
+    q = (select(Evidence).join(Occurrence).join(Task)
+         .where(or_(Task.assigner_id == user.id, Task.assignee_id == user.id)))
+    if before:
+        last = db.get(Evidence, before)
+        if not last or user.id not in (last.occurrence.task.assigner_id, last.occurrence.task.assignee_id):
+            raise HTTPException(404, "Not found")
+        q = q.where(or_(Evidence.created_at < last.created_at,
+                        and_(Evidence.created_at == last.created_at, Evidence.id < last.id)))
+    rows = db.scalars(q.order_by(Evidence.created_at.desc(), Evidence.id.desc()).limit(limit + 1)).all()
+    return {"items": [gallery_item_out(e) for e in rows[:limit]], "more": len(rows) > limit}
 
 
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
@@ -373,7 +434,7 @@ def remove_evidence(eid: str, user: User = Depends(current_user), db: Session = 
         raise HTTPException(404, "Not found")
     o = e.occurrence
     is_assigner = user.id == o.task.assigner_id
-    if not is_assigner and o.status not in ("pending", "rejected"):
+    if not is_assigner and o.status not in ("pending", "rejected", "missed"):
         raise HTTPException(403, "Evidence for a completed task can only be deleted by the assigner")
     delete_evidence(db, [e])
     db.commit()

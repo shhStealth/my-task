@@ -9,6 +9,8 @@ A self-hosted app for assigning tasks to people you live or work with, with a po
   - **Shortfall**: the missing points go to *you* as "special points". You spend them on special task assignments.
   - **Surplus**: the extra points go to *them* as reward points. They spend them on rewards such as skipping a task, assigning a task back to you, or custom rewards you define (for example "movie night").
 - **Review**: you see completions and evidence. You can **approve** a completion (the other person is notified, and the approval is final) or reject it. Rejecting removes the points. If the task's window is still open they can redo it. If the period has already been settled, the balances are corrected automatically.
+- **Catch up on earlier days**: on Today, step back to a previous day, complete a missed task and add evidence if it needs it. The points count once the assigner approves, towards the period that day belongs to. If that period is already settled, the shortfall ("special points") shrinks or the surplus (reward points) grows.
+- **Gallery**: every photo and video from tasks you assigned or were assigned, in one place, for both people.
 - **Push notifications** through [ntfy](https://ntfy.sh).
 - **Encrypted evidence**: photos and videos are encrypted on disk with keys protected by users' passwords.
 - Works on phones. You can add it to your home screen, and on mobile the upload button opens the camera.
@@ -110,6 +112,18 @@ Messages are deliberately vague (for example "Alice completed a task"). They nev
 - Other protections: Argon2 password hashing, HttpOnly + Secure + SameSite=Strict session cookies, CSRF protection, rate limiting on login and unlock, and a strict Content-Security-Policy.
 
 **Not encrypted:** task titles, notes and points in the SQLite database. Use host disk encryption if those matter to you.
+
+## Maintenance
+
+**Monthly**, and sooner if a serious vulnerability is announced:
+- Update the host OS, Docker and Tailscale.
+- Rebuild on a fresh base image: `docker compose build --pull --no-cache && docker compose up -d`. A plain `up --build` reuses cached layers and won't pick up security fixes.
+- Check the pinned Python packages: `pip install pip-audit && pip-audit -r requirements.txt`. If it reports something, raise the version in `requirements.txt`, run the tests and rebuild.
+- Look over the devices and users in the Tailscale admin console, and remove any you don't recognise or no longer use.
+
+**Backups:** copy `data/` while the container is stopped (`docker compose stop`, copy, `docker compose start`), and keep a copy on another machine. Keep the recovery key somewhere else. Try restoring one occasionally.
+
+**Exposure:** in `tailscale funnel status`, this app should be marked `(tailnet only)`. `(Funnel on)` means it is published to the whole internet; turn that off. Keep `MYTASK_BIND=127.0.0.1`, and don't forward a router port to it.
 
 ## Configuration
 

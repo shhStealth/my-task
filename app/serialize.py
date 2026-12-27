@@ -4,7 +4,7 @@ from . import clock
 from .models import Evidence, Occurrence, Partnership, Purchase, RewardItem, Task, User
 from sqlalchemy.orm import object_session
 
-from .schedule import FAR_FUTURE, next_due, remaining_today
+from .schedule import FAR_FUTURE, is_open, next_due, remaining_on
 
 WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
@@ -33,14 +33,14 @@ def evidence_out(e: Evidence) -> dict:
     return {"id": e.id, "mime": e.mime, "size": e.size, "created_at": iso(e.created_at)}
 
 
-def occurrence_out(o: Occurrence, user: User, today: date | None = None) -> dict:
+def occurrence_out(o: Occurrence, user: User, today: date | None = None, day: date | None = None) -> dict:
+    """`day` is the day being looked at, if it isn't today: "open" and "remaining" then refer to it."""
     today = today or clock.today()
+    day = day or today
     t = o.task
-    is_open = o.window_start <= today <= o.window_end and o.status in ("pending", "rejected") and t.active
-    remaining = None
-    if t.recurrence == "anytime":
-        remaining = remaining_today(object_session(o), t, today)
-        is_open = t.active and o.status == "pending" and remaining > 0
+    db = object_session(o)
+    open_ = is_open(db, o, day, today)
+    remaining = remaining_on(db, t, day) if t.recurrence == "anytime" else None
     return {
         "id": o.id,
         "task": {"id": t.id, "title": t.title, "description": t.description, "points": t.points,
@@ -50,14 +50,23 @@ def occurrence_out(o: Occurrence, user: User, today: date | None = None) -> dict
                  "assigner": user_brief(t.assigner), "assignee": user_brief(t.assignee)},
         "window_start": iso(o.window_start),
         "window_end": None if o.window_end == FAR_FUTURE else iso(o.window_end),
-        "status": o.status, "completed_at": iso(o.completed_at), "points_awarded": o.points_awarded,
+        "status": o.status, "completed_at": iso(o.completed_at), "completed_on": iso(o.completed_on),
+        "late": o.late, "points_awarded": o.points_awarded,
         "note": o.note, "reject_reason": o.reject_reason,
         "evidence": [evidence_out(e) for e in o.evidence],
-        "open": is_open, "remaining_today": remaining,
-        "can_complete": is_open and user.id == t.assignee_id,
+        "open": open_, "remaining_today": remaining,
+        "can_complete": open_ and user.id == t.assignee_id,
         "approved": o.approved_at is not None,
         "can_approve": o.status == "completed" and o.approved_at is None and user.id == t.assigner_id,
         "can_reject": o.status == "completed" and o.approved_at is None and user.id == t.assigner_id,
+    }
+
+
+def gallery_item_out(e: Evidence) -> dict:
+    o = e.occurrence
+    return evidence_out(e) | {
+        "uploader": user_brief(e.uploader), "task_title": o.task.title, "status": o.status,
+        "approved": o.approved_at is not None, "completed_on": iso(o.completed_on), "note": o.note,
     }
 
 
