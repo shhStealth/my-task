@@ -216,33 +216,86 @@ function evidenceThumbs(o, { canDelete = false, onChange } = {}) {
   }));
 }
 
-/** Full-screen viewer. Arrow buttons / arrow keys step through `items`. */
-function viewEvidence(items, index = 0) {
+/** Full-screen viewer. Step through `items` by swiping, with the arrow buttons or the arrow keys; tapping
+ *  the photo hides the controls. `more` (optional) loads further items onto the end of the array. */
+function viewEvidence(items, index = 0, more = null) {
   const title = h("div", { class: "viewer-title" });
-  const stage = h("div", { class: "viewer-stage", onclick: (e) => { if (e.target === stage) dlg.close(); } });
+  const stage = h("div", { class: "viewer-stage" });
   const step = (n) => { if (items[index + n]) { index += n; show(); } };
   const prev = h("button", { class: "viewer-step prev", "aria-label": "Previous", onclick: () => step(-1) }, "‹");
   const next = h("button", { class: "viewer-step next", "aria-label": "Next", onclick: () => step(1) }, "›");
-  const show = () => {
-    const e = items[index], src = `/api/evidence/${e.id}`;
+  const controls = () => {
+    const e = items[index];
     fill(title, e.task_title && h("b", {}, e.task_title), h("div", { class: "small" },
       [e.uploader?.display_name, fmtDateTime(e.created_at), items.length > 1 && `${index + 1} / ${items.length}`].filter(Boolean).join(" · ")));
-    fill(stage, e.mime.startsWith("video/") ? h("video", { src, controls: true, autoplay: true, playsinline: true }) : h("img", { src, alt: "Evidence" }));
     prev.hidden = index === 0;
     next.hidden = index === items.length - 1;
   };
-  const dlg = h("dialog", { class: "viewer", "aria-label": "Evidence" }, stage,
+  const show = () => {
+    const e = items[index], src = `/api/evidence/${e.id}`;
+    fill(stage, e.mime.startsWith("video/") ? h("video", { src, controls: true, autoplay: true, playsinline: true }) : h("img", { src, alt: "Evidence", draggable: "false" }));
+    controls();
+    if (more && index === items.length - 1) more().then(controls, fail);
+  };
+  const box = h("div", { class: "viewer-box" }, stage,
     h("div", { class: "viewer-head" }, title, h("button", { class: "viewer-close", "aria-label": "Close", onclick: () => dlg.close() }, "✕")),
     prev, next);
+  const dlg = h("dialog", { class: "viewer", "aria-label": "Evidence" }, box);
+
+  // Phones: the address bar and pinch-zoom change what is visible, so follow the visible area.
+  const vv = window.visualViewport;
+  const zoomed = () => !!vv && vv.scale > 1.01;
+  const fit = () => {
+    dlg.classList.toggle("zoomed", zoomed());
+    if (zoomed()) return;
+    dlg.style.top = `${vv.offsetTop}px`;
+    dlg.style.height = `${vv.height}px`;
+  };
+
+  let start = null, swiped = false;
+  const slide = (dx) => { if (stage.firstChild) stage.firstChild.style.transform = dx ? `translateX(${dx}px)` : ""; };
+  stage.addEventListener("touchstart", (e) => {
+    const t = e.touches[0], r = stage.getBoundingClientRect();
+    const onPlayerBar = e.target.tagName === "VIDEO" && t.clientY > r.bottom - 90; // leave seeking alone
+    swiped = false;
+    start = e.touches.length === 1 && !zoomed() && !onPlayerBar ? { x: t.clientX, y: t.clientY } : null;
+    if (!start) slide(0);
+  }, { passive: true });
+  stage.addEventListener("touchmove", (e) => { if (start) slide(e.touches[0].clientX - start.x); }, { passive: true });
+  stage.addEventListener("touchend", (e) => {
+    if (!start) return;
+    const dx = e.changedTouches[0].clientX - start.x, dy = e.changedTouches[0].clientY - start.y;
+    start = null;
+    slide(0);
+    swiped = Math.abs(dx) > 10;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1);
+  });
+  stage.addEventListener("touchcancel", () => { start = null; slide(0); });
+  stage.addEventListener("click", (e) => { if (!swiped && e.target.tagName !== "VIDEO") box.classList.toggle("bare"); });
   dlg.addEventListener("keydown", (e) => {
     if (e.target.tagName === "VIDEO") return; // the player uses the arrow keys to seek
     if (e.key === "ArrowLeft") step(-1);
     if (e.key === "ArrowRight") step(1);
   });
-  dlg.addEventListener("close", () => dlg.remove());
+
+  // Leaving full screen (e.g. Android's back gesture) also closes the viewer.
+  const onFullscreen = () => { if (!document.fullscreenElement) dlg.close(); };
+  dlg.addEventListener("close", () => {
+    document.removeEventListener("fullscreenchange", onFullscreen);
+    vv?.removeEventListener("resize", fit);
+    vv?.removeEventListener("scroll", fit);
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    dlg.remove();
+  });
   show();
   document.body.appendChild(dlg);
   dlg.showModal();
+  if (vv) { fit(); vv.addEventListener("resize", fit); vv.addEventListener("scroll", fit); }
+  // Real full screen on touch devices. iPhones don't support it for pages; there it fills the browser window.
+  if (matchMedia("(pointer: coarse)").matches && box.requestFullscreen) {
+    box.requestFullscreen({ navigationUI: "hide" })
+      .then(() => { if (dlg.open) document.addEventListener("fullscreenchange", onFullscreen); else document.exitFullscreen().catch(() => {}); }, () => {});
+  }
 }
 
 function uploadFile(occId, file, onProgress, day) {
@@ -423,8 +476,10 @@ async function viewGallery(main) {
   const items = [];
   const grid = h("div", {});
   const moreBtn = h("button", { onclick: act(() => load()) }, "Load more");
-  let month = null, tiles = null;
-  const load = async () => {
+  let month = null, tiles = null, loading = null;
+  const load = () => (loading ||= loadPage().finally(() => { loading = null; }));
+  const more = async () => { if (!moreBtn.hidden) await load(); };
+  const loadPage = async () => {
     const last = items[items.length - 1];
     const data = await GET("/api/gallery" + (last ? `?before=${last.id}` : ""));
     for (const e of data.items) {
@@ -432,7 +487,7 @@ async function viewGallery(main) {
       const label = new Date(e.created_at.endsWith("Z") || e.created_at.includes("+") ? e.created_at : e.created_at + "Z").toLocaleDateString(undefined, { month: "long", year: "numeric" });
       if (label !== month) { month = label; tiles = h("div", { class: "gallery" }); grid.append(h("h2", {}, label), tiles); }
       const { media, isVideo } = thumbMedia(e);
-      tiles.append(h("button", { class: "tile", onclick: () => viewEvidence(items, i) },
+      tiles.append(h("button", { class: "tile", onclick: () => viewEvidence(items, i, more) },
         h("div", { class: "thumb" }, media, isVideo && h("span", { class: "play" }, "▶")),
         h("div", { class: "tile-title" }, e.task_title),
         h("div", { class: "small muted" }, `${e.uploader.display_name} · ${fmtDateTime(e.created_at)}`)));

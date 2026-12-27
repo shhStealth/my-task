@@ -98,6 +98,8 @@ def create_app(run_background: bool = True) -> FastAPI:
         response.headers["Permissions-Policy"] = "geolocation=(), microphone=(self), camera=(self)"
         if request.url.path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
+        elif request.url.path.startswith("/static/"):
+            response.headers.setdefault("Cache-Control", "no-cache")  # revalidate, so updates show at once
         return response
 
     app.include_router(auth.router)

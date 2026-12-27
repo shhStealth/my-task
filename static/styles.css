@@ -118,19 +118,24 @@ dialog::backdrop { background: rgba(10, 12, 20, .55); }
 dialog .dlg-head { padding: 1rem 1.2rem .25rem; display: flex; justify-content: space-between; align-items: center; }
 dialog .dlg-body { padding: .5rem 1.2rem 1.2rem; overflow-y: auto; max-height: calc(90vh - 60px); }
 /* full-screen evidence viewer */
-dialog.viewer { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none;
+dialog.viewer { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
   margin: 0; border-radius: 0; background: #000; color: #fff; overflow: hidden; }
+:root:has(dialog.viewer[open]) { overflow: hidden; }
+.viewer-box { position: relative; width: 100%; height: 100%; background: #000; color: #fff; overflow: hidden;
+  touch-action: pinch-zoom; user-select: none; -webkit-user-select: none; }
+dialog.viewer.zoomed .viewer-box { touch-action: auto; }
+.viewer-box.bare .viewer-head, .viewer-box.bare .viewer-step { display: none; }
 .viewer-stage { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .viewer-stage img, .viewer-stage video { width: 100%; height: 100%; object-fit: contain; display: block; }
 .viewer-head { position: absolute; top: 0; left: 0; right: 0; display: flex; justify-content: space-between; align-items: flex-start;
-  gap: 1rem; padding: calc(.75rem + env(safe-area-inset-top)) 1rem 1.5rem; pointer-events: none;
+  gap: 1rem; padding: calc(.75rem + env(safe-area-inset-top)) calc(1rem + env(safe-area-inset-right)) 1.5rem calc(1rem + env(safe-area-inset-left)); pointer-events: none;
   background: linear-gradient(rgba(0,0,0,.65), transparent); }
 .viewer-title { min-width: 0; overflow-wrap: anywhere; text-shadow: 0 1px 3px #000; }
 .viewer-close, .viewer-step { pointer-events: auto; flex: none; background: rgba(0,0,0,.5); color: #fff; border: 0; border-radius: 99px;
   width: 44px; height: 44px; padding: 0; justify-content: center; font-size: 1.1rem; }
 .viewer-step { position: absolute; top: calc(50% - 22px); font-size: 1.8rem; }
-.viewer-step.prev { left: .5rem; }
-.viewer-step.next { right: .5rem; }
+.viewer-step.prev { left: calc(.5rem + env(safe-area-inset-left)); }
+.viewer-step.next { right: calc(.5rem + env(safe-area-inset-right)); }
 .viewer-close:hover, .viewer-step:hover { background: rgba(70,70,70,.8); }
 
 .gallery { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
