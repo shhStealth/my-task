@@ -506,13 +506,13 @@ async function viewGallery(main) {
 
 function taskForm({ partnerships, task, fixedOnce = false, onSubmit, submitLabel = "Save" }) {
   const edit = !!task;
-  const recur = h("select", { name: "recurrence", disabled: edit || fixedOnce },
+  const recur = h("select", { name: "recurrence", disabled: fixedOnce || (edit && task.kind !== "normal") },
     ["once", "daily", "weekly", "monthly", "days", "anytime"].map((v) => h("option", { value: v, selected: (task?.recurrence || "daily") === v && !fixedOnce || (fixedOnce && v === "once") },
       { once: "One-time", daily: "Daily", weekly: "Weekly (any day that week)", monthly: "Monthly (any day that month)", days: "Specific days of the week", anytime: "Anytime (no due date)" }[v])));
   const days = h("div", { class: "field" }, h("label", {}, "Days"),
-    DOW.map((d, i) => h("label", { class: "inline" }, h("input", { type: "checkbox", name: "weekdays", value: i, "data-multi": "1", checked: task?.weekdays?.includes(i), disabled: edit }), d)));
+    DOW.map((d, i) => h("label", { class: "inline" }, h("input", { type: "checkbox", name: "weekdays", value: i, "data-multi": "1", checked: task?.weekdays?.includes(i) }), d)));
   const due = h("div", { class: "field" }, h("label", {}, "Due date (optional)"), h("input", { type: "date", name: "due_date", "data-nullable": "1", value: task?.due_date || "" }));
-  const start = h("div", { class: "field" }, h("label", {}, "Starts"), h("input", { type: "date", name: "start_date", "data-nullable": "1", value: task?.start_date || "", disabled: edit }));
+  const start = h("div", { class: "field" }, h("label", {}, "Starts"), h("input", { type: "date", name: "start_date", "data-nullable": "1", value: task?.start_date || "" }));
   const maxPerDay = h("div", { class: "field" }, h("label", {}, "Max times per day"),
     h("input", { type: "number", name: "max_per_day", min: "1", max: "50", value: task?.max_per_day ?? 1 }),
     h("div", { class: "small muted" }, "Points are earned for each completion, up to this many per day."));
@@ -534,6 +534,7 @@ function taskForm({ partnerships, task, fixedOnce = false, onSubmit, submitLabel
           .map(([v, l]) => h("option", { value: v, selected: (task?.proof || "checkbox") === v }, l))))),
     h("div", { class: "fields-2" }, h("div", { class: "field" }, h("label", {}, "Repeats"), recur), start),
     days, due, maxPerDay,
+    edit && h("p", { class: "small muted" }, "Changes apply from today on. Past results and points already earned stay as they are."),
     h("button", { class: "primary", type: "submit" }, submitLabel));
   form.addEventListener("submit", act(async (ev) => {
     ev.preventDefault();
@@ -570,10 +571,11 @@ function taskRow(t, managed, onChange) {
         class: "sm", onclick: () => {
           const dlg = modal("Edit task", taskForm({
             task: t, onSubmit: async (d) => {
-              const body = { title: d.title, description: d.description, proof: d.proof };
+              const body = { title: d.title, description: d.description, proof: d.proof, recurrence: d.recurrence, start_date: d.start_date };
               if (t.kind === "normal") body.points = d.points;
-              if (t.recurrence === "once") body.due_date = d.due_date;
-              if (t.recurrence === "anytime") body.max_per_day = d.max_per_day;
+              if (d.recurrence === "days") body.weekdays = d.weekdays;
+              if (d.recurrence === "once") body.due_date = d.due_date;
+              if (d.recurrence === "anytime") body.max_per_day = d.max_per_day;
               await PATCH(`/api/tasks/${t.id}`, body); dlg.close(); toast("Saved"); onChange();
             },
           }));

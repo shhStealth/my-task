@@ -4,6 +4,7 @@ A self-hosted app for assigning tasks to people you live or work with, with a po
 
 - **Assign tasks** to another person: one-time (with an optional due date), daily, weekly, monthly, or on specific weekdays (for example Mon/Wed/Fri).
 - **Anytime tasks** have no due date. They can be done whenever, and earn points each time, up to a daily limit you set (default once a day).
+- **Edit tasks anytime**: the assigner can change everything about a task except who it's for, including its schedule. Changes apply from today on; past results and points already earned stay as they are.
 - **Choose how a task is completed**: they tick a checkbox, or they upload a **photo**, a **video**, or either one as evidence.
 - **Point targets**: you give each person a target per day, week or month, and you decide how many points each task is worth.
   - **Shortfall**: the missing points go to *you* as "special points". You spend them on special task assignments.

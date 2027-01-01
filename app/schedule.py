@@ -99,6 +99,50 @@ def ensure_occurrences(db: Session, task: Task, today: date) -> None:
     task.generated_through = today
 
 
+def reschedule(db: Session, task: Task, was_anytime: bool, today: date) -> None:
+    """Apply an edited schedule from today on (task.start_date must be today or later). Finished and
+    missed instances are left alone. The open instance moves to the new schedule, along with any
+    evidence or rejection; if the new schedule has nothing for today, it stays open until tonight."""
+    if was_anytime:
+        # These were never reopenable: close them, or their endless window would now reopen them.
+        for o in task.occurrences:
+            if o.status == "rejected" and o.window_end == FAR_FUTURE:
+                o.window_end = o.window_start - ONE
+
+    if task.recurrence == "anytime":
+        window = (task.start_date, FAR_FUTURE)
+    elif task.recurrence == "once":
+        window = (task.start_date, task.due_date or FAR_FUTURE)
+    else:
+        window = next(iter(task_windows(task, today, today)), None)
+        if window:
+            # Already done in this period (e.g. daily -> weekly after doing it on Monday)? Then start with the next.
+            first = {"weekly": week_bounds, "monthly": month_bounds}.get(task.recurrence, lambda d: (d, d))(today)[0]
+            if any(o.status in ("completed", "auto_completed") and first <= o.completed_on <= today
+                   for o in task.occurrences):
+                window = None
+    if task.recurrence == "once" and window[0] <= today and completions_on(db, task, today):
+        window = None
+
+    reusable = ("pending",) if task.recurrence == "anytime" else ("pending", "rejected")
+    open_ = [o for o in task.occurrences if o.status in ("pending", "rejected") and o.window_end >= today]
+    open_.sort(key=lambda o: (bool(o.evidence), o.status == "rejected", o.id), reverse=True)
+    for o in open_:
+        if window and o.status in reusable:
+            o.window_start, o.window_end = window
+            window = None
+        elif o.status == "pending" and not o.evidence:
+            db.delete(o)
+        else:
+            o.window_start, o.window_end = min(o.window_start, today), today
+    if window and task.recurrence != "anytime":  # ensure_occurrences looks after "anytime"
+        db.add(Occurrence(task_id=task.id, window_start=window[0], window_end=window[1], status="pending"))
+    task.generated_through = max(today, task.start_date) if task.recurrence == "once" else today
+    db.flush()
+    db.expire(task, ["occurrences"])
+    ensure_occurrences(db, task, today)
+
+
 def mark_missed(db: Session, task_ids: list[int], today: date) -> None:
     if not task_ids:
         return

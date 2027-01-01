@@ -49,7 +49,7 @@ def occurrence_out(o: Occurrence, user: User, today: date | None = None, day: da
                  "partnership_id": t.partnership_id,
                  "assigner": user_brief(t.assigner), "assignee": user_brief(t.assignee)},
         "window_start": iso(o.window_start),
-        "window_end": None if o.window_end == FAR_FUTURE else iso(o.window_end),
+        "window_end": None if o.window_end == FAR_FUTURE or o.window_end < o.window_start else iso(o.window_end),
         "status": o.status, "completed_at": iso(o.completed_at), "completed_on": iso(o.completed_on),
         "late": o.late, "points_awarded": o.points_awarded,
         "note": o.note, "reject_reason": o.reject_reason,

@@ -18,7 +18,7 @@ from ..deps import current_user, get_db, get_partnership
 from ..models import Evidence, Occurrence, Partnership, Task, User
 from ..notify import notify
 from ..points import counts_towards_points, resettle_day, sync_partnership
-from ..schedule import FAR_FUTURE, ensure_occurrences, is_open, remaining_on
+from ..schedule import FAR_FUTURE, ensure_occurrences, is_open, remaining_on, reschedule
 from ..serialize import gallery_item_out, occurrence_out, task_out
 from ..storage import delete_evidence, evidence_path
 
@@ -112,30 +112,73 @@ class TaskUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=5000)
     points: int | None = Field(default=None, ge=0, le=1_000_000)
     proof: Literal["checkbox", "photo", "video", "media"] | None = None
-    due_date: date | None = None
+    recurrence: Literal["once", "daily", "weekly", "monthly", "days", "anytime"] | None = None
+    weekdays: list[int] | None = None
+    start_date: date | None = None
+    due_date: date | None = None  # null clears it
     max_per_day: int | None = Field(default=None, ge=1, le=50)
+
+    @model_validator(mode="after")
+    def _check(self):
+        if any(d < 0 or d > 6 for d in self.weekdays or []):
+            raise ValueError("weekdays must be 0 (Mon) - 6 (Sun)")
+        return self
 
 
 @router.patch("/tasks/{tid}")
 def update_task(tid: int, body: TaskUpdate, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Edit a task. Schedule changes apply from today on; finished and missed instances, and points
+    already earned, stay as they are."""
     t = _task(db, tid, user)
     if t.assigner_id != user.id:
         raise HTTPException(403, "Only the assigner can edit this task")
-    data = body.model_dump(exclude_unset=True)
-    if t.kind != "normal":
-        data.pop("points", None)  # special / reward tasks never award points
-    if "due_date" in data:
-        if t.recurrence != "once":
-            data.pop("due_date")
-        else:
-            end = data["due_date"] or FAR_FUTURE
-            for o in t.occurrences:
-                if o.status in ("pending", "rejected", "missed"):
-                    o.window_end = end
-                    if o.status == "missed" and end >= clock.today():
-                        o.status = "pending"
-    for k, v in data.items():
-        setattr(t, k, v.strip() if isinstance(v, str) else v)
+    today = clock.today()
+    sync_partnership(db, t.partnership, today)  # book everything up to now under the old schedule
+    sent = body.model_dump(exclude_unset=True)
+    data = {k: v for k, v in sent.items() if v is not None}
+
+    old = (t.recurrence, t.weekdays)
+    recurrence = data.get("recurrence", t.recurrence)
+    weekdays = 0
+    if recurrence == "days":
+        weekdays = sum(1 << d for d in set(data["weekdays"])) if "weekdays" in data else t.weekdays
+        if not weekdays:
+            raise HTTPException(400, "Pick at least one day of the week")
+    # Anything up to today means "already started".
+    start = max(data.get("start_date", t.start_date), today)
+    rescheduled = (recurrence, weekdays) != old or start != max(t.start_date, today)
+    due = (sent["due_date"] if "due_date" in sent else t.due_date) if recurrence == "once" else None
+    if due and due < (start if rescheduled else t.start_date):
+        raise HTTPException(400, "Due date is before start date")
+    if rescheduled:
+        if not t.active:
+            raise HTTPException(400, "This task is archived")
+        if t.kind != "normal":  # bought with points, for one task
+            if recurrence != "once":
+                raise HTTPException(400, "Special and reward tasks can't repeat")
+            if any(o.status in ("completed", "auto_completed") for o in t.occurrences):
+                raise HTTPException(400, "This task is already done")
+
+    for k in ("title", "description"):
+        if k in data:
+            setattr(t, k, data[k].strip())
+    if "points" in data and t.kind == "normal":  # special / reward tasks never award points
+        t.points = data["points"]
+    if "proof" in data:
+        t.proof = data["proof"]
+    t.max_per_day = data.get("max_per_day", t.max_per_day) if recurrence == "anytime" else 1
+    due_changed, t.due_date = due != t.due_date, due
+    if rescheduled:
+        t.recurrence, t.weekdays, t.start_date = recurrence, weekdays, start
+        reschedule(db, t, old[0] == "anytime", today)
+    elif due_changed:
+        end = due or FAR_FUTURE
+        for o in t.occurrences:
+            # Older ones are left over from before the task became one-time.
+            if o.status in ("pending", "rejected", "missed") and o.window_start >= t.start_date:
+                o.window_end = end
+                if o.status == "missed" and end >= today:
+                    o.status = "pending"
     db.commit()
     return task_out(t)
 
@@ -189,7 +232,7 @@ def today_view(user: User = Depends(current_user), db: Session = Depends(get_db)
     # Rejected after the window closed: not open today, but can be redone for the day it was due.
     sent_back = _query_occurrences(db, Task.assignee_id == user.id, Task.active.is_(True),
                                    Task.recurrence != "anytime", Occurrence.status == "rejected",
-                                   Occurrence.window_end < today,
+                                   Occurrence.window_end < today, Occurrence.window_start <= Occurrence.window_end,
                                    Occurrence.window_end >= today - timedelta(days=14))
     sent_back.sort(key=lambda o: o.window_end)
     open_out = [x for x in (occurrence_out(o, user, today) for o in open_) if x["open"]]
